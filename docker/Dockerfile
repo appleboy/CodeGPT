@@ -1,4 +1,4 @@
-FROM alpine:3.21
+FROM alpine:3.24
 
 ARG TARGETOS
 ARG TARGETARCH
@@ -12,7 +12,8 @@ LABEL org.opencontainers.image.source=https://github.com/appleboy/CodeGPT
 LABEL org.opencontainers.image.description="A CLI written in Go language that writes git commit messages or do a code review brief for you using ChatGPT AI."
 LABEL org.opencontainers.image.licenses=MIT
 
-RUN apk add --no-cache ca-certificates git && \
+RUN apk upgrade --no-cache && \
+  apk add --no-cache ca-certificates git && \
   rm -rf /var/cache/apk/* && \
   adduser -D -u 1000 codegpt
 
