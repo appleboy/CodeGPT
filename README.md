@@ -227,6 +227,7 @@ General settings are stored in `$HOME/.config/codegpt/.codegpt.yaml`. API keys s
 | **litellm.api_key_helper_refresh_interval** | LiteLLM helper cache interval in seconds (default: `900`). Set to `0` to fetch a key every time.                                                                             |
 | **openllm.base_url**                       | OpenLLM API base URL, defaulting to the local daemon at `http://127.0.0.1:8787/v1`. Set `https://www.openllm.sh/v1` to use the cloud gateway.                                  |
 | **openllm.api_key**                        | OpenLLM API key. Optional for the local daemon, which uses the saved login. Required when using the cloud gateway.                                                               |
+| **openllm.headers**                        | Additional HTTP headers for OpenLLM requests. `openai.headers` is not sent to OpenLLM because it may contain credentials.                                                      |
 | **prompt.folder**                          | Default prompt folder is `$HOME/.config/codegpt/prompt`.                                                                                                                       |
 
 ### Using API Key Helper for Dynamic Credentials

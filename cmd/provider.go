@@ -290,6 +290,7 @@ func NewLiteLLM(ctx context.Context) (*litellm.Client, error) {
 func NewOpenLLM(_ context.Context) (*openllm.Client, error) {
 	// Only openllm.api_key (or OPENLLM_API_KEY) is used. The shared OpenAI key
 	// is deliberately not a fallback, so it is never sent to an OpenLLM endpoint.
+	// openai.headers is not forwarded either, since it may carry credentials.
 	apiKey, err := getAPIKey("openllm.api_key")
 	if err != nil {
 		return nil, err
@@ -308,6 +309,6 @@ func NewOpenLLM(_ context.Context) (*openllm.Client, error) {
 		openllm.WithFrequencyPenalty(float32(viper.GetFloat64("openai.frequency_penalty"))),
 		openllm.WithPresencePenalty(float32(viper.GetFloat64("openai.presence_penalty"))),
 		openllm.WithSkipVerify(viper.GetBool("openai.skip_verify")),
-		openllm.WithHeaders(viper.GetStringSlice("openai.headers")),
+		openllm.WithHeaders(viper.GetStringSlice("openllm.headers")),
 	)
 }

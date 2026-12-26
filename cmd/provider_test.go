@@ -158,6 +158,8 @@ func TestNewOpenLLM(t *testing.T) {
 			t.Cleanup(viper.Reset)
 			viper.Set("openllm.api_key", tt.key)
 			viper.Set("openai.api_key", tt.sharedKey)
+			viper.Set("openai.headers", []string{"api-key=shared-secret"})
+			viper.Set("openllm.headers", []string{"X-Test=yes"})
 			viper.Set("openai.model", "lite")
 			server := httptest.NewServer(
 				http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -166,6 +168,12 @@ func TestNewOpenLLM(t *testing.T) {
 					)
 					if got != tt.wantBearer {
 						t.Errorf("bearer = %q, want %q", got, tt.wantBearer)
+					}
+					if r.Header.Get("api-key") != "" {
+						t.Error("openai.headers must not be sent to OpenLLM")
+					}
+					if r.Header.Get("X-Test") != "yes" {
+						t.Error("openllm.headers must be sent to OpenLLM")
 					}
 					w.Header().Set("Content-Type", "application/json")
 					fmt.Fprint(w, `{"choices":[{"message":{"content":"ok"}}]}`)

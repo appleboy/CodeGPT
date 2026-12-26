@@ -2,6 +2,7 @@ package openllm
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -156,5 +157,166 @@ func TestGetSummaryPrefix_fallback(t *testing.T) {
 	}
 	if resp.Content != "chore" || calls != 2 {
 		t.Fatalf("content = %q, calls = %d", resp.Content, calls)
+	}
+}
+
+func TestCompletion_reasoningOnly(t *testing.T) {
+	c := newServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"","reasoning_content":"thinking"}}]}`)
+	})
+	if resp, err := c.Completion(t.Context(), "diff"); err == nil {
+		t.Fatalf("reasoning must not be returned as the answer, got %+v", resp)
+	}
+}
+
+func TestCompletionStream_ignoresReasoning(t *testing.T) {
+	c := newServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"thinking\"}}]}\n\n")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	})
+	var buf bytes.Buffer
+	resp, err := c.CompletionStream(t.Context(), "diff", &buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Content != "answer" || buf.String() != "answer" {
+		t.Fatalf("stream = %q, content = %q", buf.String(), resp.Content)
+	}
+}
+
+func TestCompletionStream_empty(t *testing.T) {
+	c := newServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[],\"usage\":{\"total_tokens\":5}}\n\ndata: [DONE]\n\n")
+	})
+	if _, err := c.CompletionStream(t.Context(), "diff", &bytes.Buffer{}); err == nil {
+		t.Fatal("expected error for an empty stream")
+	}
+}
+
+func TestGetSummaryPrefix_unusableToolReply(t *testing.T) {
+	toolCall := func(args string) string {
+		data, err := json.Marshal(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return `{"tool_calls":[{"id":"1","type":"function","function":{"name":"get_summary_prefix","arguments":` +
+			string(
+				data,
+			) + `}}]}`
+	}
+	tests := []struct {
+		name      string
+		message   string
+		want      string
+		wantCalls int
+	}{
+		{"truncated arguments", toolCall(`{"prefix":"fe`), "chore", 2},
+		{"empty arguments", toolCall(""), "chore", 2},
+		{"empty prefix", toolCall(`{"prefix":"","scope":"cmd"}`), "chore", 2},
+		{"no tool call and no content", `{"content":""}`, "chore", 2},
+		{"empty scope", toolCall(`{"prefix":"feat","scope":" "}`), "feat", 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := 0
+			c := newServer(t, func(w http.ResponseWriter, _ *http.Request) {
+				calls++
+				w.Header().Set("Content-Type", "application/json")
+				message := tt.message
+				if calls > 1 {
+					message = `{"content":"chore"}`
+				}
+				fmt.Fprintf(w, `{"choices":[{"message":%s}]}`, message)
+			})
+			resp, err := c.GetSummaryPrefix(t.Context(), "diff")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resp.Content != tt.want || calls != tt.wantCalls {
+				t.Fatalf("content = %q, calls = %d", resp.Content, calls)
+			}
+		})
+	}
+}
+
+func TestWithTemperature(t *testing.T) {
+	for _, tt := range []struct {
+		in       float32
+		min, max float32
+	}{
+		{in: -1, min: defaultTemperature, max: defaultTemperature},
+		{in: 0, min: 0, max: 0.001},
+		{in: 0.5, min: 0.5, max: 0.5},
+	} {
+		c, err := New(WithModel("lite"), WithTemperature(tt.in))
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(c.newBaseRequest("diff"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body struct {
+			Temperature *float32 `json:"temperature"`
+		}
+		if err := json.Unmarshal(data, &body); err != nil {
+			t.Fatal(err)
+		}
+		if body.Temperature == nil || *body.Temperature < tt.min || *body.Temperature > tt.max {
+			t.Errorf("WithTemperature(%v) sent %s", tt.in, data)
+		}
+	}
+}
+
+func TestIsLoopbackURL(t *testing.T) {
+	for rawURL, want := range map[string]bool{
+		defaultBaseURL:              true,
+		"http://localhost:8787/v1":  true,
+		"http://[::1]:8787/v1":      true,
+		"https://www.openllm.sh/v1": false,
+		"http://192.168.1.5:8787":   false,
+		"":                          false,
+	} {
+		if got := isLoopbackURL(rawURL); got != want {
+			t.Errorf("isLoopbackURL(%q) = %v, want %v", rawURL, got, want)
+		}
+	}
+}
+
+func TestNew_proxy(t *testing.T) {
+	proxied := 0
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		proxied++
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"proxied"}}]}`)
+	}))
+	defer proxySrv.Close()
+	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"direct"}}]}`)
+	}))
+	defer daemon.Close()
+	for baseURL, want := range map[string]string{
+		daemon.URL:               "direct",
+		"http://openllm.test/v1": "proxied",
+	} {
+		c, err := New(WithModel("lite"), WithBaseURL(baseURL), WithProxyURL(proxySrv.URL))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := c.Completion(t.Context(), "diff")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.Content != want {
+			t.Errorf("%s: content = %q, want %q", baseURL, resp.Content, want)
+		}
+	}
+	if proxied != 1 {
+		t.Errorf("proxied requests = %d, want 1", proxied)
 	}
 }

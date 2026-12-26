@@ -130,6 +130,19 @@ var configSetCmd = &cobra.Command{
 			)
 		}
 
+		// Keys passed as flags go to the secure store too.
+		var stored []string
+		for _, key := range sensitiveConfigKeys {
+			flag := cmd.Flags().Lookup(strings.TrimPrefix(key, "openai."))
+			if flag == nil || !flag.Changed {
+				continue
+			}
+			if err := util.SetCredential(key, flag.Value.String()); err != nil {
+				return fmt.Errorf("failed to store credential in secure store: %w", err)
+			}
+			stored = append(stored, key)
+		}
+
 		// Sensitive keys go to secure store, not YAML.
 		for _, sensitiveKey := range sensitiveConfigKeys {
 			if args[0] == sensitiveKey {
@@ -138,7 +151,7 @@ var configSetCmd = &cobra.Command{
 				}
 				// Ensure the key is cleared from YAML.
 				viper.Set(args[0], "")
-				if err := viper.WriteConfig(); err != nil {
+				if err := writeConfig(append(stored, args[0])...); err != nil {
 					return err
 				}
 				color.Green("you can see the config file: %s", viper.ConfigFileUsed())
@@ -154,7 +167,7 @@ var configSetCmd = &cobra.Command{
 		}
 
 		// Write config to file
-		if err := viper.WriteConfig(); err != nil {
+		if err := writeConfig(stored...); err != nil {
 			return err
 		}
 

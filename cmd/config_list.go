@@ -55,6 +55,7 @@ var availableKeys = map[string]string{
 	"litellm.base_url":                        "LiteLLM proxy base URL (default: http://localhost:4000/v1)",
 	"openllm.api_key":                         "API key for OpenLLM (optional for the local daemon, required for cloud)",
 	"openllm.base_url":                        "OpenLLM base URL (default: http://127.0.0.1:8787/v1, cloud: https://www.openllm.sh/v1)",
+	"openllm.headers":                         "Additional custom HTTP headers for OpenLLM requests (openai.headers is not used)",
 }
 
 // configListCmd represents the command to list the configuration values.

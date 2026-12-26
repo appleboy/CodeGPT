@@ -2,6 +2,9 @@ package openllm
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
 
 	"github.com/appleboy/com/bytesconv"
 	openai "github.com/sashabaranov/go-openai"
@@ -38,11 +41,20 @@ type summaryPrefixParams struct {
 	Scope  string `json:"scope"`
 }
 
-func getSummaryPrefixArgs(data string) summaryPrefixParams {
-	var prefix summaryPrefixParams
-	err := json.Unmarshal(bytesconv.StrToBytes(data), &prefix)
-	if err != nil {
-		panic(err)
+// parseSummaryPrefix turns tool-call arguments into a conventional commit
+// prefix, omitting the parentheses when the model returns no scope. Arguments
+// come from the model, so they may be truncated or incomplete.
+func parseSummaryPrefix(data string) (string, error) {
+	var args summaryPrefixParams
+	if err := json.Unmarshal(bytesconv.StrToBytes(data), &args); err != nil {
+		return "", fmt.Errorf("invalid summary prefix arguments: %w", err)
 	}
-	return prefix
+	prefix := strings.TrimSpace(args.Prefix)
+	if prefix == "" {
+		return "", errors.New("summary prefix is empty")
+	}
+	if scope := strings.TrimSpace(args.Scope); scope != "" {
+		return prefix + "(" + scope + ")", nil
+	}
+	return prefix, nil
 }

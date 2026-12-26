@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/url"
 	"strings"
 
 	"github.com/appleboy/CodeGPT/core"
@@ -16,6 +18,12 @@ import (
 )
 
 var _ core.Generative = (*Client)(nil)
+
+// errEmptyContent is returned when the model produced no answer text, for
+// example when a reasoning model spends its whole token budget on thinking.
+var errEmptyContent = errors.New(
+	"empty response from OpenLLM gateway; reasoning models may need a higher openai.max_tokens",
+)
 
 // Client wraps an OpenAI-compatible client configured to talk to OpenLLM,
 // a gateway that routes API keys, OAuth subscription accounts, and local
@@ -74,9 +82,10 @@ func (c *Client) Completion(ctx context.Context, content string) (*core.Response
 		return nil, errors.New("no choices returned from OpenLLM gateway")
 	}
 
+	// ReasoningContent is deliberately ignored: it is not part of the answer.
 	text := resp.Choices[0].Message.Content
-	if text == "" && resp.Choices[0].Message.ReasoningContent != "" {
-		text = resp.Choices[0].Message.ReasoningContent
+	if strings.TrimSpace(text) == "" {
+		return nil, errEmptyContent
 	}
 
 	return &core.Response{
@@ -117,17 +126,18 @@ func (c *Client) CompletionStream(
 		}
 
 		if len(chunk.Choices) > 0 {
-			text := chunk.Choices[0].Delta.Content
-			if text == "" {
-				text = chunk.Choices[0].Delta.ReasoningContent
-			}
-			if text != "" {
+			// ReasoningContent is deliberately ignored: it is not part of the answer.
+			if text := chunk.Choices[0].Delta.Content; text != "" {
 				sb.WriteString(text)
 				if _, err := io.WriteString(w, text); err != nil {
 					return nil, fmt.Errorf("writing streamed completion: %w", err)
 				}
 			}
 		}
+	}
+
+	if strings.TrimSpace(sb.String()) == "" {
+		return nil, errEmptyContent
 	}
 
 	return &core.Response{
@@ -138,7 +148,7 @@ func (c *Client) CompletionStream(
 
 // GetSummaryPrefix uses OpenAI-format function calling through OpenLLM to
 // extract a conventional commit prefix. Falls back to plain completion if the
-// backing model does not support tool/function calls.
+// backing model does not support tool/function calls or returns no usable prefix.
 func (c *Client) GetSummaryPrefix(ctx context.Context, content string) (*core.Response, error) {
 	req := c.newBaseRequest(content)
 	req.Tools = []openai.Tool{
@@ -168,17 +178,33 @@ func (c *Client) GetSummaryPrefix(ctx context.Context, content string) (*core.Re
 	usage := convertUsage(resp.Usage)
 
 	if len(msg.ToolCalls) == 0 {
+		if strings.TrimSpace(msg.Content) == "" {
+			return c.Completion(ctx, content)
+		}
 		return &core.Response{
 			Content: msg.Content,
 			Usage:   usage,
 		}, nil
 	}
 
-	args := getSummaryPrefixArgs(msg.ToolCalls[len(msg.ToolCalls)-1].Function.Arguments)
+	prefix, err := parseSummaryPrefix(msg.ToolCalls[len(msg.ToolCalls)-1].Function.Arguments)
+	if err != nil {
+		return c.Completion(ctx, content)
+	}
 	return &core.Response{
-		Content: fmt.Sprintf("%s(%s)", args.Prefix, args.Scope),
+		Content: prefix,
 		Usage:   usage,
 	}, nil
+}
+
+// isLoopbackURL reports whether rawURL points at the local machine.
+func isLoopbackURL(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	host := u.Hostname()
+	return strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback()
 }
 
 // New creates a new OpenLLM client that connects to the OpenLLM gateway.
@@ -199,6 +225,11 @@ func New(opts ...Option) (*Client, error) {
 
 	c := openai.DefaultConfig(cfg.token)
 	c.BaseURL = cfg.baseURL
+
+	// A proxy cannot reach the local daemon, so connect to it directly.
+	if isLoopbackURL(cfg.baseURL) {
+		cfg.proxyURL, cfg.socksURL = "", ""
+	}
 
 	httpClient, err := proxy.New(
 		proxy.WithProxyURL(cfg.proxyURL),

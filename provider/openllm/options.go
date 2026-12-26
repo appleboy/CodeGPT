@@ -2,6 +2,7 @@ package openllm
 
 import (
 	"errors"
+	"math"
 	"time"
 )
 
@@ -84,10 +85,15 @@ func WithMaxTokens(val int) Option {
 	})
 }
 
-// WithTemperature sets the sampling temperature (0-2).
+// WithTemperature sets the sampling temperature (0-2). Negative values select
+// the default.
 func WithTemperature(val float32) Option {
-	if val <= 0 {
+	switch {
+	case val < 0:
 		val = defaultTemperature
+	case val == 0:
+		// go-openai omits a zero temperature, which would select the server default.
+		val = math.SmallestNonzeroFloat32
 	}
 	return optionFunc(func(c *config) {
 		c.temperature = val
