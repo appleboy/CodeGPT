@@ -6,7 +6,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/appleboy/CodeGPT/util"
+
 	"github.com/spf13/viper"
+	"github.com/zalando/go-keyring"
 )
 
 func TestWriteConfig_sensitiveKeys(t *testing.T) {
@@ -56,5 +59,54 @@ func TestWriteConfig_sensitiveKeys(t *testing.T) {
 	}
 	if viper.GetString("openllm.api_key") != "env-secret" {
 		t.Error("the env key must stay usable after writing the config")
+	}
+}
+
+func TestConfigSet_flagKeyGoesToSecureStore(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	// Replace the OS keyring so tests never read or write real credentials.
+	keyring.MockInit()
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+
+	path := filepath.Join(home, "config.yaml")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	viper.SetConfigFile(path)
+
+	const key = "gemini.api_key"
+	flag := configSetCmd.Flags().Lookup(key)
+	if err := viper.BindPFlag(key, flag); err != nil {
+		t.Fatal(err)
+	}
+	if err := configSetCmd.Flags().Set(key, "flag-secret"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = flag.Value.Set("")
+		flag.Changed = false
+		_ = util.DeleteCredential(key)
+	})
+
+	if err := configSetCmd.RunE(configSetCmd, []string{"openai.model", "lite"}); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := util.GetCredential(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored != "flag-secret" {
+		t.Errorf("stored credential = %q, want %q", stored, "flag-secret")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(data); strings.Contains(got, "flag-secret") ||
+		!strings.Contains(got, "model: lite") {
+		t.Errorf("unexpected config file:\n%s", got)
 	}
 }
