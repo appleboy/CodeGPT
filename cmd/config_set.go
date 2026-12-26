@@ -58,6 +58,10 @@ func init() {
 		Int("litellm.api_key_helper_refresh_interval", 900, availableKeys["litellm.api_key_helper_refresh_interval"])
 	configSetCmd.Flags().
 		String("litellm.base_url", "http://localhost:4000/v1", availableKeys["litellm.base_url"])
+	// OpenLLM flags
+	configSetCmd.Flags().String("openllm.api_key", "", availableKeys["openllm.api_key"])
+	configSetCmd.Flags().
+		String("openllm.base_url", "http://127.0.0.1:8787/v1", availableKeys["openllm.base_url"])
 
 	_ = viper.BindPFlag("openai.base_url", configSetCmd.Flags().Lookup("base_url"))
 	_ = viper.BindPFlag("openai.org_id", configSetCmd.Flags().Lookup("org_id"))
@@ -105,6 +109,8 @@ func init() {
 		configSetCmd.Flags().Lookup("litellm.api_key_helper_refresh_interval"),
 	)
 	_ = viper.BindPFlag("litellm.base_url", configSetCmd.Flags().Lookup("litellm.base_url"))
+	_ = viper.BindPFlag("openllm.api_key", configSetCmd.Flags().Lookup("openllm.api_key"))
+	_ = viper.BindPFlag("openllm.base_url", configSetCmd.Flags().Lookup("openllm.base_url"))
 }
 
 // configSetCmd updates the config value.
@@ -124,6 +130,19 @@ var configSetCmd = &cobra.Command{
 			)
 		}
 
+		// Keys passed as flags go to the secure store too.
+		var stored []string
+		for _, key := range sensitiveConfigKeys {
+			flag := cmd.Flags().Lookup(strings.TrimPrefix(key, "openai."))
+			if flag == nil || !flag.Changed {
+				continue
+			}
+			if err := util.SetCredential(key, flag.Value.String()); err != nil {
+				return fmt.Errorf("failed to store credential in secure store: %w", err)
+			}
+			stored = append(stored, key)
+		}
+
 		// Sensitive keys go to secure store, not YAML.
 		for _, sensitiveKey := range sensitiveConfigKeys {
 			if args[0] == sensitiveKey {
@@ -132,7 +151,7 @@ var configSetCmd = &cobra.Command{
 				}
 				// Ensure the key is cleared from YAML.
 				viper.Set(args[0], "")
-				if err := viper.WriteConfig(); err != nil {
+				if err := writeConfig(append(stored, args[0])...); err != nil {
 					return err
 				}
 				color.Green("you can see the config file: %s", viper.ConfigFileUsed())
@@ -148,7 +167,7 @@ var configSetCmd = &cobra.Command{
 		}
 
 		// Write config to file
-		if err := viper.WriteConfig(); err != nil {
+		if err := writeConfig(stored...); err != nil {
 			return err
 		}
 

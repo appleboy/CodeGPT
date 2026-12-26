@@ -2,10 +2,13 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/appleboy/CodeGPT/util"
@@ -35,7 +38,44 @@ const (
 
 // sensitiveConfigKeys lists the config keys that should be stored in the
 // secure credential store rather than in the plaintext YAML config file.
-var sensitiveConfigKeys = []string{"openai.api_key", "gemini.api_key", "litellm.api_key"}
+var sensitiveConfigKeys = []string{
+	"openai.api_key",
+	"gemini.api_key",
+	"litellm.api_key",
+	"openllm.api_key",
+}
+
+// writeConfig saves the current settings to the config file. Viper's own
+// WriteConfig also saves values that come from environment variables, which
+// would leak API keys such as OPENLLM_API_KEY in plaintext. Sensitive keys
+// therefore keep only what the file already holds, and those in cleared are
+// blanked.
+func writeConfig(cleared ...string) error {
+	if viper.ConfigFileUsed() == "" {
+		// The file was created after viper looked for it.
+		viper.SetConfigFile(cfgFile)
+	}
+
+	onDisk := viper.New()
+	onDisk.SetConfigFile(viper.ConfigFileUsed())
+	if err := onDisk.ReadInConfig(); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+
+	out := viper.New()
+	out.SetConfigFile(viper.ConfigFileUsed())
+	if err := out.MergeConfigMap(viper.AllSettings()); err != nil {
+		return err
+	}
+	for _, key := range sensitiveConfigKeys {
+		val := ""
+		if !slices.Contains(cleared, key) {
+			val = onDisk.GetString(key)
+		}
+		out.Set(key, val)
+	}
+	return out.WriteConfig()
+}
 
 // migrateCredentialsToStore moves any plaintext API keys found in the YAML
 // config into the secure credential store and clears them from the config file.
@@ -62,7 +102,7 @@ func migrateCredentialsToStore() {
 		}
 		// Remove from YAML.
 		viper.Set(key, "")
-		if err := viper.WriteConfig(); err != nil {
+		if err := writeConfig(key); err != nil {
 			fmt.Fprintf(
 				os.Stderr,
 				"warning: could not update config after migrating %s: %v\n",
