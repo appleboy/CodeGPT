@@ -39,55 +39,16 @@ func (c *Command) excludeFiles() []string {
 	return excludedFiles
 }
 
-// diffNames generates the git command to list the names of changed files.
-// It includes options to handle amended commits and staged changes.
-func (c *Command) diffNames(ctx context.Context) *exec.Cmd {
-	args := []string{
-		"diff",
-		"--name-only",
-	}
-
+// diff compares the index with the parent of the commit being created.
+func (c *Command) diff(ctx context.Context, options ...string) *exec.Cmd {
+	args := append([]string{"diff", "--staged"}, options...)
 	if c.isAmend {
-		args = append(args, "HEAD^", "HEAD")
-	} else {
-		args = append(args, "--staged")
+		// An amended commit keeps HEAD's parent but includes the current index.
+		args = append(args, "HEAD^")
 	}
-
-	excludedFiles := c.excludeFiles()
-	args = append(args, excludedFiles...)
-
-	return exec.CommandContext(
-		ctx,
-		"git",
-		args...,
-	)
-}
-
-// diffFiles generates the git command to show the differences between files.
-// It includes options to ignore whitespace changes, use minimal diff algorithm,
-// and set the number of context lines.
-func (c *Command) diffFiles(ctx context.Context) *exec.Cmd {
-	args := []string{
-		"diff",
-		"--ignore-all-space",
-		"--diff-algorithm=minimal",
-		"--unified=" + strconv.Itoa(c.diffUnified),
-	}
-
-	if c.isAmend {
-		args = append(args, "HEAD^", "HEAD")
-	} else {
-		args = append(args, "--staged")
-	}
-
-	excludedFiles := c.excludeFiles()
-	args = append(args, excludedFiles...)
-
-	return exec.CommandContext(
-		ctx,
-		"git",
-		args...,
-	)
+	args = append(args, "--")
+	args = append(args, c.excludeFiles()...)
+	return exec.CommandContext(ctx, "git", args...)
 }
 
 // hookPath generates the git command to get the path of the hooks directory.
@@ -188,14 +149,9 @@ func (c *Command) CanExecuteGitDiff(ctx context.Context) error {
 	return nil
 }
 
-// Diff compares the differences between two sets of data.
-// It returns a string representing the differences and an error.
-// If there are no differences, it returns an empty string and an error.
-// DiffFiles compares the differences between two sets of data and returns the differences as a string and an error.
-// It first lists the names of changed files and then shows the differences between them.
-// If there are no staged changes, it returns an error message.
+// DiffFiles returns the staged changes for a new or amended commit.
 func (c *Command) DiffFiles(ctx context.Context) (string, error) {
-	output, err := c.diffNames(ctx).Output()
+	output, err := c.diff(ctx, "--name-only").Output()
 	if err != nil {
 		return "", err
 	}
@@ -203,7 +159,12 @@ func (c *Command) DiffFiles(ctx context.Context) (string, error) {
 		return "", errors.New("please add your staged changes using git add <files...>")
 	}
 
-	output, err = c.diffFiles(ctx).Output()
+	output, err = c.diff(
+		ctx,
+		"--ignore-all-space",
+		"--diff-algorithm=minimal",
+		"--unified="+strconv.Itoa(c.diffUnified),
+	).Output()
 	if err != nil {
 		return "", err
 	}
